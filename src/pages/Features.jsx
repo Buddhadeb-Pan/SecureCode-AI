@@ -26,7 +26,7 @@ import {
 import { API_BASE_URL, authFetch, wakeUpBackend } from "../config/api.js";
 import "./Features.css";
 
-const ANALYZE_TIMEOUT_MS = 50000;
+const ANALYZE_TIMEOUT_MS = 45000;
 const RETRY_DELAY_MS = 3000;
 const HEALTH_PING_COOLDOWN_MS = 45000;
 
@@ -55,7 +55,6 @@ function Features() {
   const [isAnalysing, setIsAnalysing] = useState(false);
   const [analysisStatus, setAnalysisStatus] = useState("Waking server & analyzing...");
   const [analysisError, setAnalysisError] = useState(null);
-  const [serverStatus, setServerStatus] = useState("ready"); // "ready" | "waking" | "awake"
   const [showResult, setShowResult] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalMsg, setAuthModalMsg] = useState("");
@@ -73,14 +72,10 @@ function Features() {
     }
     wakeInFlightRef.current = true;
     lastWakeAttemptRef.current = now;
-    if (isMountedRef.current) {
-      setServerStatus((prev) => (prev === "awake" ? prev : "waking"));
-    }
-
-    const ok = await wakeUpBackend(8000);
-    wakeInFlightRef.current = false;
-    if (isMountedRef.current) {
-      setServerStatus(ok ? "awake" : "ready");
+    try {
+      await wakeUpBackend(8000);
+    } finally {
+      wakeInFlightRef.current = false;
     }
   }, []);
 
@@ -90,7 +85,7 @@ function Features() {
       setPageReady(true);
     }, 750);
 
-    // Pre-warm Render backend on page load so cold start happens before user clicks Analyse Code
+    // Silent background wake-up ping to reduce Render cold-start latency
     triggerServerWakeup();
 
     return () => {
@@ -246,7 +241,6 @@ function Features() {
         localStorage.setItem("guest_trial_token", result.guest_trial_token);
       }
 
-      setServerStatus("awake");
       setIsAnalysing(false);
 
       navigate("/dashboard", {
@@ -261,7 +255,6 @@ function Features() {
       console.error("Analysis error:", error);
       if (!isMountedRef.current) return;
       setIsAnalysing(false);
-
       if (
         error?.isAuthLimit ||
         (error?.message &&
@@ -276,16 +269,14 @@ function Features() {
         setShowAuthModal(true);
       } else if (error?.name === "AbortError") {
         setAnalysisError(
-          "The request timed out while waiting for the server. The backend may have just finished waking up — please click Retry."
+          "Request timed out while waiting for the server. Please click Analyse Code to retry."
         );
       } else if (isRetryableNetworkError(error)) {
         setAnalysisError(
-          "Unable to reach the analysis server right now. It may still be waking up from sleep — please click Retry."
+          "Unable to reach the analysis server right now. Please click Analyse Code to retry."
         );
       } else {
-        setAnalysisError(
-          error?.message || "Backend server returned an unexpected error. Please try again."
-        );
+        setAnalysisError(error?.message || "Backend server is not responding. Please try again.");
       }
     }
   };
@@ -587,7 +578,7 @@ function Features() {
 
             <div className="workspace-system-status">
               <span />
-              {serverStatus === "waking" ? "Waking Server..." : "System Ready"}
+              System Ready
             </div>
           </div>
 
@@ -649,44 +640,13 @@ function Features() {
               />
             </div>
 
-            {isAnalysing && (
-              <div className="workspace-status-banner" role="status" aria-live="polite">
-                <span className="workspace-status-spinner" />
-                <span>{analysisStatus}</span>
-              </div>
-            )}
-
-            {!isAnalysing && analysisError && (
-              <div className="workspace-error-banner" role="alert">
-                <div className="workspace-error-content">
-                  <CircleAlert size={18} />
-                  <span>{analysisError}</span>
-                </div>
-                <div className="workspace-error-actions">
-                  <button
-                    type="button"
-                    className="workspace-retry-button"
-                    onClick={handleAnalyse}
-                  >
-                    <RotateCcw size={15} />
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    className="workspace-dismiss-button"
-                    onClick={() => setAnalysisError(null)}
-                    aria-label="Dismiss error"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              </div>
-            )}
-
             <div className="workspace-bottom">
-              <div className="workspace-info">
-                <CheckCircle2 size={17} />
-                Your code remains inside the review workspace.
+              <div className="workspace-info" role={analysisError ? "alert" : "status"}>
+                {analysisError ? <CircleAlert size={17} /> : <CheckCircle2 size={17} />}
+                {analysisError ||
+                  (isAnalysing
+                    ? analysisStatus
+                    : "Your code remains inside the review workspace.")}
               </div>
 
               <div className="workspace-bottom-actions">
@@ -708,7 +668,7 @@ function Features() {
                   {isAnalysing ? (
                     <>
                       <span className="analyse-spinner" />
-                      Analysing...
+                      Analysing Code
                     </>
                   ) : (
                     <>

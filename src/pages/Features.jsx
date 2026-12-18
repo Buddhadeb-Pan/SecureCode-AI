@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 
 import {
@@ -23,8 +23,27 @@ import {
   X,
 } from "lucide-react";
 
-import { API_BASE_URL, authFetch } from "../config/api.js";
+import { API_BASE_URL, authFetch, wakeUpBackend } from "../config/api.js";
 import "./Features.css";
+
+const ANALYZE_TIMEOUT_MS = 50000;
+const RETRY_DELAY_MS = 3000;
+const HEALTH_PING_COOLDOWN_MS = 45000;
+
+function isRetryableNetworkError(error) {
+  if (!error) return false;
+  if (error.retryable === true) return true;
+  if (error.name === "AbortError") return true;
+  if (error instanceof TypeError) return true;
+  const msg = String(error.message || "").toLowerCase();
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("network request failed") ||
+    msg.includes("load failed") ||
+    msg.includes("timed out")
+  );
+}
 
 function Features() {
   const navigate = useNavigate();
@@ -34,19 +53,54 @@ function Features() {
   const [fileName, setFileName] = useState("untitled.code");
   const [language, setLanguage] = useState("Auto Detect");
   const [isAnalysing, setIsAnalysing] = useState(false);
+  const [analysisStatus, setAnalysisStatus] = useState("Waking server & analyzing...");
+  const [analysisError, setAnalysisError] = useState(null);
+  const [serverStatus, setServerStatus] = useState("ready"); // "ready" | "waking" | "awake"
   const [showResult, setShowResult] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalMsg, setAuthModalMsg] = useState("");
 
   const fileInputRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const activeAbortRef = useRef(null);
+  const lastWakeAttemptRef = useRef(0);
+  const wakeInFlightRef = useRef(false);
+
+  const triggerServerWakeup = useCallback(async () => {
+    const now = Date.now();
+    if (wakeInFlightRef.current || now - lastWakeAttemptRef.current < HEALTH_PING_COOLDOWN_MS) {
+      return;
+    }
+    wakeInFlightRef.current = true;
+    lastWakeAttemptRef.current = now;
+    if (isMountedRef.current) {
+      setServerStatus((prev) => (prev === "awake" ? prev : "waking"));
+    }
+
+    const ok = await wakeUpBackend(8000);
+    wakeInFlightRef.current = false;
+    if (isMountedRef.current) {
+      setServerStatus(ok ? "awake" : "ready");
+    }
+  }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const timer = setTimeout(() => {
       setPageReady(true);
     }, 750);
 
-    return () => clearTimeout(timer);
-  }, []);
+    // Pre-warm Render backend on page load so cold start happens before user clicks Analyse Code
+    triggerServerWakeup();
+
+    return () => {
+      isMountedRef.current = false;
+      clearTimeout(timer);
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+      }
+    };
+  }, [triggerServerWakeup]);
 
   useEffect(() => {
     if (!pageReady) return;
@@ -95,6 +149,7 @@ function Features() {
     reader.onload = (e) => {
       setCode(e.target.result);
       setShowResult(false);
+      setAnalysisError(null);
     };
 
     reader.readAsText(file);
@@ -105,18 +160,19 @@ function Features() {
     setFileName("untitled.code");
     setLanguage("Auto Detect");
     setShowResult(false);
+    setAnalysisError(null);
 
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
   };
 
-  const handleAnalyse = async () => {
-    if (!code.trim()) return;
+  const executeAnalyzeRequest = async () => {
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), ANALYZE_TIMEOUT_MS);
 
     try {
-      setIsAnalysing(true);
-
       const response = await authFetch(`${API_BASE_URL}/analyze`, {
         method: "POST",
         headers: {
@@ -127,6 +183,7 @@ function Features() {
           file_name: fileName,
           language: language,
         }),
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -136,23 +193,60 @@ function Features() {
           response.headers.get("X-Auth-Required") === "true" ||
           (errorData.detail && errorData.detail.includes("free security analysis"))
         ) {
-          setIsAnalysing(false);
-          setAuthModalMsg(
+          const authErr = new Error(
             errorData.detail ||
               "You've used your free security analysis. Sign in or create an account to continue analyzing code."
           );
-          setShowAuthModal(true);
-          return;
+          authErr.isAuthLimit = true;
+          throw authErr;
         }
-        throw new Error(errorData.detail || "Backend analysis failed");
+
+        const httpErr = new Error(errorData.detail || `Backend analysis failed (HTTP ${response.status})`);
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
+          httpErr.retryable = true;
+        }
+        throw httpErr;
       }
 
-      const result = await response.json();
+      return await response.json();
+    } finally {
+      clearTimeout(timeoutId);
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleAnalyse = async () => {
+    if (!code.trim() || isAnalysing) return;
+
+    setAnalysisError(null);
+    setIsAnalysing(true);
+    setAnalysisStatus("Waking server & analyzing...");
+
+    try {
+      let result;
+      try {
+        result = await executeAnalyzeRequest();
+      } catch (firstError) {
+        if (!isRetryableNetworkError(firstError) || !isMountedRef.current) {
+          throw firstError;
+        }
+        console.warn("Initial analysis request failed, retrying in 3s:", firstError);
+        setAnalysisStatus("Server waking up — retrying automatically...");
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        if (!isMountedRef.current) return;
+        setAnalysisStatus("Waking server & analyzing...");
+        result = await executeAnalyzeRequest();
+      }
+
+      if (!isMountedRef.current) return;
 
       if (result.guest_trial_token) {
         localStorage.setItem("guest_trial_token", result.guest_trial_token);
       }
 
+      setServerStatus("awake");
       setIsAnalysing(false);
 
       navigate("/dashboard", {
@@ -165,19 +259,33 @@ function Features() {
       });
     } catch (error) {
       console.error("Analysis error:", error);
+      if (!isMountedRef.current) return;
       setIsAnalysing(false);
+
       if (
-        error?.message &&
-        (error.message.includes("free security analysis") ||
-          error.message.includes("403") ||
-          error.message.includes("free analysis"))
+        error?.isAuthLimit ||
+        (error?.message &&
+          (error.message.includes("free security analysis") ||
+            error.message.includes("403") ||
+            error.message.includes("free analysis")))
       ) {
         setAuthModalMsg(
-          "You've used your free security analysis. Sign in or create an account to continue analyzing code."
+          error?.message ||
+            "You've used your free security analysis. Sign in or create an account to continue analyzing code."
         );
         setShowAuthModal(true);
+      } else if (error?.name === "AbortError") {
+        setAnalysisError(
+          "The request timed out while waiting for the server. The backend may have just finished waking up — please click Retry."
+        );
+      } else if (isRetryableNetworkError(error)) {
+        setAnalysisError(
+          "Unable to reach the analysis server right now. It may still be waking up from sleep — please click Retry."
+        );
       } else {
-        alert(error?.message || "Backend server is not responding.");
+        setAnalysisError(
+          error?.message || "Backend server returned an unexpected error. Please try again."
+        );
       }
     }
   };
@@ -479,7 +587,7 @@ function Features() {
 
             <div className="workspace-system-status">
               <span />
-              System Ready
+              {serverStatus === "waking" ? "Waking Server..." : "System Ready"}
             </div>
           </div>
 
@@ -530,14 +638,50 @@ function Features() {
 
               <textarea
                 value={code}
+                onFocus={triggerServerWakeup}
                 onChange={(event) => {
                   setCode(event.target.value);
                   setShowResult(false);
+                  if (analysisError) setAnalysisError(null);
                 }}
                 spellCheck="false"
                 placeholder={`// Paste your source code here...\n\n// SecureCode AI will prepare it for security review.`}
               />
             </div>
+
+            {isAnalysing && (
+              <div className="workspace-status-banner" role="status" aria-live="polite">
+                <span className="workspace-status-spinner" />
+                <span>{analysisStatus}</span>
+              </div>
+            )}
+
+            {!isAnalysing && analysisError && (
+              <div className="workspace-error-banner" role="alert">
+                <div className="workspace-error-content">
+                  <CircleAlert size={18} />
+                  <span>{analysisError}</span>
+                </div>
+                <div className="workspace-error-actions">
+                  <button
+                    type="button"
+                    className="workspace-retry-button"
+                    onClick={handleAnalyse}
+                  >
+                    <RotateCcw size={15} />
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    className="workspace-dismiss-button"
+                    onClick={() => setAnalysisError(null)}
+                    aria-label="Dismiss error"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="workspace-bottom">
               <div className="workspace-info">
@@ -564,7 +708,7 @@ function Features() {
                   {isAnalysing ? (
                     <>
                       <span className="analyse-spinner" />
-                      Analysing Code
+                      Analysing...
                     </>
                   ) : (
                     <>

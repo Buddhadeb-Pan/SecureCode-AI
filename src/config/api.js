@@ -7,20 +7,51 @@
  * 3. Development default: http://127.0.0.1:8000
  */
 
+const PRODUCTION_API_URL = "https://securecode-ai-api.onrender.com";
+
+const normalizeApiUrl = (rawUrl) => {
+  const cleaned = rawUrl.trim().replace(/\/+$/, "");
+  // Enforce HTTPS for non-local API URLs to prevent mixed-content blocks on GitHub Pages
+  if (
+    cleaned.startsWith("http://") &&
+    !cleaned.startsWith("http://localhost") &&
+    !cleaned.startsWith("http://127.0.0.1")
+  ) {
+    return `https://${cleaned.slice("http://".length)}`;
+  }
+  return cleaned;
+};
+
 const getApiBaseUrl = () => {
   const envUrl = import.meta.env.VITE_API_BASE_URL;
   if (typeof envUrl === "string" && envUrl.trim()) {
-    return envUrl.trim().replace(/\/+$/, "");
+    return normalizeApiUrl(envUrl);
   }
 
   if (import.meta.env.PROD || import.meta.env.MODE === "production") {
-    return "https://securecode-ai-api.onrender.com";
+    return PRODUCTION_API_URL;
   }
 
   return "http://127.0.0.1:8000";
 };
 
 export const API_BASE_URL = getApiBaseUrl();
+
+export async function wakeUpBackend(timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${API_BASE_URL}/health`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timerId);
+  }
+}
 
 export function getStoredToken() {
   const token = localStorage.getItem("token");

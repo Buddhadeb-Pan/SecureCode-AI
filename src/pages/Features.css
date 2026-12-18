@@ -944,13 +944,111 @@
     opacity: 0.42;
 }
 
-.analyse-spinner {
+.analyse-spinner,
+.workspace-status-spinner {
     width: 16px;
     height: 16px;
+    flex-shrink: 0;
     border-radius: 50%;
     border: 2px solid rgba(0, 0, 0, 0.2);
     border-top-color: #03131b;
     animation: spinAnalysis 0.8s linear infinite;
+}
+
+.workspace-status-spinner {
+    border-color: rgba(105, 220, 251, 0.22);
+    border-top-color: #69dcfb;
+}
+
+.workspace-status-banner,
+.workspace-error-banner {
+    padding: 13px 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 0.86rem;
+}
+
+.workspace-status-banner {
+    justify-content: flex-start;
+    color: #9ce6fb;
+    background: rgba(54, 181, 228, 0.07);
+}
+
+.workspace-error-banner {
+    color: #fecaca;
+    background: rgba(239, 68, 68, 0.1);
+    border-top-color: rgba(239, 68, 68, 0.25);
+}
+
+.workspace-error-content {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    line-height: 1.45;
+}
+
+.workspace-error-content svg {
+    flex-shrink: 0;
+    color: #f87171;
+}
+
+.workspace-error-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.workspace-retry-button {
+    min-height: 34px;
+    padding: 0 13px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: 8px;
+    border: 1px solid rgba(248, 113, 113, 0.4);
+    background: rgba(239, 68, 68, 0.18);
+    color: #fee2e2;
+    font-size: 0.8rem;
+    font-weight: 650;
+    cursor: pointer;
+    transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.workspace-retry-button:hover {
+    background: rgba(239, 68, 68, 0.28);
+    transform: translateY(-1px);
+}
+
+.workspace-dismiss-button {
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #fca5a5;
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+.workspace-dismiss-button:hover {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+@media (max-width: 760px) {
+    .workspace-error-banner {
+        padding: 14px 18px;
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    .workspace-status-banner {
+        padding: 13px 18px;
+    }
 }
 
 @keyframes spinAnalysis {

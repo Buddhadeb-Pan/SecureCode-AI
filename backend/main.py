@@ -114,6 +114,7 @@ def root():
 
 
 @app.get("/health")
+@app.get("/ping")
 def health():
     ml_engine = get_ml_engine()
     return {
